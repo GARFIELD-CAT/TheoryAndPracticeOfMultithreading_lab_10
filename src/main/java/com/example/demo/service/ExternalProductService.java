@@ -2,6 +2,9 @@ package com.example.demo.service;
 
 
 import com.example.demo.model.ProductInfo;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
@@ -11,6 +14,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 @Service
 public class ExternalProductService {
+    private static final Logger logger = LoggerFactory.getLogger(ExternalProductService.class);
+
     private final Map<String, ProductInfo> products = new HashMap<>();
     ExecutorService productFetchExecutor = createProductExecutor();
 
@@ -23,21 +28,26 @@ public class ExternalProductService {
 
     public CompletableFuture<ProductInfo> getProductInfoAsync(String productId) {
         return CompletableFuture.supplyAsync(() -> {
-            System.out.println(Thread.currentThread().getName() + " Fetching info for: " + productId);
+            logger.info("{} Fetching info for: {}", Thread.currentThread().getName(), productId);
             try {
                 // Имитация сетевой задержки
-                TimeUnit.MILLISECONDS.sleep(1000);
+                TimeUnit.MILLISECONDS.sleep(500 + (long) (Math.random() * 500));
+                ProductInfo info = products.get(productId);
+
+                if (info == null) {
+                    logger.error("{} Product not found: {}", Thread.currentThread().getName(), productId);
+                    return new ProductInfo(productId, "Unknown Product", "No description available.");
+                }
+                logger.info("{} Fetched info for: {}", Thread.currentThread().getName(), productId);
+
+                return info;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException(e);
+            } catch (IllegalArgumentException e) {
+                logger.warn("{} Got error {}", Thread.currentThread().getName(), e.getMessage());
+                throw e;
             }
-            ProductInfo info = products.get(productId);
-            if (info == null) {
-                System.err.println(Thread.currentThread().getName() + " Product not found: " + productId);
-                return new ProductInfo(productId, "Unknown Product", "No description available.");
-            }
-            System.out.println(Thread.currentThread().getName() + " Fetched info for: " + productId);
-            return info;
         }, productFetchExecutor);
     }
 
@@ -50,5 +60,10 @@ public class ExternalProductService {
                 return new Thread(r, "productFetcher" + counter.getAndIncrement());
             }
         });
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        productFetchExecutor.shutdown();
     }
 }

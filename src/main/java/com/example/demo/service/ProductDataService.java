@@ -3,18 +3,26 @@ package com.example.demo.service;
 import com.example.demo.model.FinalResult;
 import com.example.demo.model.ProductInfo;
 import com.example.demo.model.ProductPrice;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.stream.Collectors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @Service
 public class ProductDataService {
-
+    private static final Logger logger = LoggerFactory.getLogger(ProductDataService.class);
     private final ExternalProductService externalProductService;
     private final ExternalPriceService externalPriceService;
+    ExecutorService productDataExecutor = createProductDataExecutor();
 
     @Autowired
     public ProductDataService(ExternalProductService externalProductService, ExternalPriceService externalPriceService) {
@@ -31,13 +39,10 @@ public class ProductDataService {
                 .map(this::fetchSingleProductData)
                 .toList();
 
-        CompletableFuture<Void> allFutures = CompletableFuture.allOf(
-                finalResultsFutures.toArray(new CompletableFuture[0])
-        );
-
         return finalResultsFutures.stream()
                 .map(CompletableFuture::join)
-                .collect(Collectors.toList());
+                .filter(Objects::nonNull)
+                .toList();
     }
 
     private CompletableFuture<FinalResult> fetchSingleProductData(String productId) {
@@ -45,7 +50,7 @@ public class ProductDataService {
         CompletableFuture<ProductPrice> productPriceFuture = externalPriceService.getProductPriceAsync(productId);
 
         return productInfoFuture.thenCombine(productPriceFuture, (productInfo, productPrice) -> {
-            System.out.println(Thread.currentThread().getName() + " Combining data for: " + productId);
+            logger.info("{} Combining data for: {}", Thread.currentThread().getName(), productId);
 
             return new FinalResult(
                     productId,
@@ -53,6 +58,30 @@ public class ProductDataService {
                     productPrice.price(),
                     productPrice.currency()
             );
+        }).exceptionally(ex -> {
+            logger.error("Ошибка при получении цены для продукта {}, message={}",
+                    productId,
+                    ex.getMessage());
+
+            return null;
         });
+    }
+
+
+    private ExecutorService createProductDataExecutor() {
+        return Executors.newFixedThreadPool(5, new ThreadFactory() {
+            private final AtomicInteger counter = new AtomicInteger(1);
+
+            @Override
+            public Thread newThread(Runnable r) {
+                return new Thread(r, "productData" + counter.getAndIncrement());
+            }
+        });
+    }
+
+
+    @PreDestroy
+    public void shutdown() {
+        productDataExecutor.shutdown();
     }
 }
